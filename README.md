@@ -125,4 +125,3 @@ Contributions, suggestions, and improvements are welcome. Fork the repository, m
 
 ## License
 
-Add your preferred license here, such as MIT, Apache 2.0, or GPL.
