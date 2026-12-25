@@ -1,91 +1,84 @@
-import mysql.connector
-import self
+"""Read-only queries for a local demo or a configured MySQL database."""
+
+import os
+import sqlite3
+from contextlib import closing
+
+DEMO_ROWS = [
+    ("Skyline", "Patna", "Delhi", "PAT → DEL", "08:10", "1h 45m", 4900, "2026-01-02"),
+    ("Horizon", "Patna", "Delhi", "PAT → DEL", "13:30", "1h 55m", 4250, "2026-01-01"),
+    ("Horizon", "Delhi", "Pune", "DEL → PNQ", "16:00", "2h 05m", 5600, "2026-01-02"),
+    ("Skyline", "Pune", "Patna", "PNQ → PAT", "09:30", "2h 10m", 6100, "2026-01-03"),
+    ("Skyline", "Delhi", "Patna", "DEL → PAT", "12:10", "1h 45m", 4350, "2026-01-01"),
+]
 
 
 class DB:
     def __init__(self):
-        ## Connect the database
-        try:
+        self.demo = not os.getenv("MYSQL_HOST")
+        if self.demo:
+            self.conn = sqlite3.connect(":memory:")
+            self.conn.execute("""
+                CREATE TABLE flights (
+                    Airline TEXT, Source TEXT, Destination TEXT, Route TEXT,
+                    Dep_Time TEXT, Duration TEXT, Price INTEGER, Date_of_Journey TEXT
+                )
+            """)
+            self.conn.executemany("INSERT INTO flights VALUES (?,?,?,?,?,?,?,?)", DEMO_ROWS)
+        else:
+            import mysql.connector
             self.conn = mysql.connector.connect(
-                host='127.0.0.1',
-                user='root',
-                password='root123',
-                database='flights'
+                host=os.environ["MYSQL_HOST"], user=os.environ["MYSQL_USER"],
+                password=os.environ["MYSQL_PASSWORD"],
+                database=os.getenv("MYSQL_DATABASE", "flights"),
+                connection_timeout=8,
             )
 
-            self.mycursor = self.conn.cursor()
+    def close(self):
+        self.conn.close()
 
-            print("Connection established")
-
-        except Exception as e:
-            print("Error:", e)
+    def _query(self, sql, params=()):
+        with closing(self.conn.cursor()) as cursor:
+            cursor.execute(sql, params)
+            return cursor.fetchall()
 
     def fetch_city_name(self):
-        city = []
-        self.mycursor.execute("""
-         select distinct(destination) from flights
-         union 
-         select distinct(source) from flights
-         """)
-        data = self.mycursor.fetchall()
+        rows = self._query("""
+            SELECT Source AS city FROM flights WHERE Source IS NOT NULL
+            UNION SELECT Destination FROM flights WHERE Destination IS NOT NULL
+            ORDER BY city
+        """)
+        return [row[0] for row in rows]
 
-        for item in data:
-            city.append(item[0])
-        return city
+    def fetch_all_flights(self, source, destination):
+        marker = "?" if self.demo else "%s"
+        return self._query(f"""
+            SELECT Airline, Route, Dep_Time, Duration, Price FROM flights
+            WHERE Source = {marker} AND Destination = {marker}
+            ORDER BY Price, Dep_Time
+        """, (source, destination))
 
-    def fetch_all_flights(self, source , destination):
-        self.mycursor.execute("""    
-        select Airline , Route, Dep_Time , Duration , Price from flights
-        where Source = '{}' and Destination = '{}'
-        """.format(source, destination))
-        data = self.mycursor.fetchall()
-        return data   
+    def _series(self, sql):
+        rows = self._query(sql)
+        return [row[0] for row in rows], [row[1] for row in rows]
 
     def fetch_airline_frequency(self):
-        airline = []
-        frequency = []
-        self.mycursor.execute("""
-        select Airline , count(*) from flights
-        group by Airline
+        return self._series("""
+            SELECT Airline, COUNT(*) FROM flights
+            GROUP BY Airline ORDER BY COUNT(*) DESC, Airline
         """)
-        data= self.mycursor.fetchall()
-
-        for item in data:
-            airline.append(item[0])
-            frequency.append(item[1])
-        return airline , frequency
 
     def busy_airport(self):
-        city = []
-        frequency = []
-        self.mycursor.execute("""SELECT source, COUNT(*) 
-                              FROM (
-                              SELECT source FROM flights
-                              UNION ALL
-                              SELECT destination AS source FROM flights) t
-                              GROUP BY source
-                              ORDER BY COUNT(*) DESC;
+        return self._series("""
+            SELECT city, COUNT(*) FROM (
+                SELECT Source AS city FROM flights
+                UNION ALL SELECT Destination AS city FROM flights
+            ) AS stops WHERE city IS NOT NULL
+            GROUP BY city ORDER BY COUNT(*) DESC, city
         """)
-
-        data = self.mycursor.fetchall()
-
-        for item in data:
-            city.append(item[0])
-            frequency.append(item[1])
-        return city  , frequency
-
 
     def daily_frequency(self):
-        date = []
-        frequency = []
-        self.mycursor.execute("""select Date_of_Journey ,
-                                        count(*) from flights
-                                 group by Date_of_Journey
+        return self._series("""
+            SELECT Date_of_Journey, COUNT(*) FROM flights
+            GROUP BY Date_of_Journey ORDER BY Date_of_Journey
         """)
-
-        data = self.mycursor.fetchall()
-
-        for item in data:
-            date.append(item[0])
-            frequency.append(item[1])
-        return date  , frequency
